@@ -44,6 +44,7 @@ export class PaystackClient {
 
     const options: RequestInit = {
       method: method.toUpperCase(),
+      signal: AbortSignal.timeout(this.timeout),
     };
 
     // Add Content-Type and body for requests with data
@@ -74,8 +75,13 @@ export class PaystackClient {
       }
       return responseData as PaystackResponse<T>;
     } catch (error) {
-      if (error !== null && (error as any).name === 'NetworkError') {
-        const timeoutError = new Error(`Request timeout after ${this.timeout} ms`);
+      if (error !== null && (error as any).name === 'TimeoutError') {
+        // A write can succeed on Paystack's side even though we stopped waiting for it
+        const outcomeUnknown =
+          options.method === 'GET'
+            ? ''
+            : '. Paystack may still have processed it, so check its status before trying again';
+        const timeoutError = new Error(`Request timeout after ${this.timeout} ms${outcomeUnknown}`);
         (timeoutError as any).statusCode = 408;
         throw timeoutError;
       }

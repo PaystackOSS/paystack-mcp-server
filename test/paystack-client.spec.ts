@@ -1,5 +1,7 @@
 import assert from 'node:assert';
-import { createPaystackClient } from '../src/paystack-client.js';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createPaystackClient, PaystackClient } from '../src/paystack-client.js';
 
 describe('PaystackClient', () => {
   // Use a test API key for the test client
@@ -119,6 +121,60 @@ describe('PaystackClient', () => {
       } finally {
         global.fetch = originalFetch;
       }
+    });
+  });
+
+  describe('makeRequest - Timeout Handling', () => {
+    const TIMEOUT_MS = 100;
+    let server: http.Server;
+    let respond: http.RequestListener;
+    let client: PaystackClient;
+
+    beforeEach(async () => {
+      // A real local server, so the test covers how fetch itself behaves
+      server = http.createServer((req, res) => respond(req, res));
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      client = new PaystackClient('sk_test_key', `http://127.0.0.1:${port}`, 'test', TIMEOUT_MS);
+    });
+
+    afterEach(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+
+    it('should time out when the server never responds', async () => {
+      respond = () => {};
+
+      await assert.rejects(client.makeRequest('GET', '/transaction'), {
+        message: `Request timeout after ${TIMEOUT_MS} ms`,
+        statusCode: 408,
+      });
+    });
+
+    it('should time out when the response body stalls', async () => {
+      respond = (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.write('{"status":');
+      };
+
+      await assert.rejects(client.makeRequest('GET', '/transaction'), { statusCode: 408 });
+    });
+
+    it('should warn that a timed out write may have been processed', async () => {
+      respond = () => {};
+
+      await assert.rejects(client.makeRequest('POST', '/refund', { transaction: 1 }), {
+        message: /may still have processed/,
+        statusCode: 408,
+      });
+    });
+
+    it('should return a response that arrives before the timeout', async () => {
+      respond = (_req, res) => res.end('{"status":true,"message":"ok","data":{}}');
+
+      const response = await client.makeRequest('GET', '/transaction');
+      assert.strictEqual(response.status, true);
     });
   });
 });
